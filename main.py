@@ -3,271 +3,189 @@ import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 import seaborn as sns
-import scipy.stats as stats
-from sklearn.linear_model import LinearRegression
-from sklearn.metrics import r2_score, mean_squared_error, mean_absolute_error
+from sklearn.preprocessing import LabelEncoder
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import accuracy_score
+from xgboost import XGBClassifier
 
-# -----------------------------------------------------------------------------
-# 1. Page Configuration
-# -----------------------------------------------------------------------------
+# 1. 페이지 기본 설정
 st.set_page_config(
-    page_title="Diamond Price Prediction & Model Dashboard",
-    page_icon="💎",
-    layout="wide",
-    initial_sidebar_state="expanded"
+    page_title="비만 위험도 예측 AI 대시보드",
+    page_icon="📊",
+    layout="wide"
 )
 
-# -----------------------------------------------------------------------------
-# 2. Data Loading & Model Training (Cached for Instant Performance)
-# -----------------------------------------------------------------------------
+st.title("📊 생활 습관 기반 비만 위험도 예측 AI")
+st.markdown("Kaggle **Multi-Class Prediction of Obesity Risk** 데이터셋과 **XGBoost** 모델을 활용한 분석 및 예측 앱입니다.")
+
+# 2. 데이터 로드 (캐싱으로 속도 최적화)
+@st.cache_data
+def load_data():
+    df = pd.read_csv("train.csv")
+    return df
+
+# 3. 모델 학습 (캐싱으로 매번 재학습 방지)
 @st.cache_resource
-def load_and_train():
-    train_df = pd.read_csv("train.csv")
-    test_df = pd.read_csv("test.csv")
+def train_model(df):
+    X = df.drop(['id', 'NObeyesdad'], axis=1)
+    y = df['NObeyesdad']
 
-    feature_cols = [c for c in train_df.columns if c != "log_price"]
-    X_train, y_train = train_df[feature_cols], train_df["log_price"]
-    X_test, y_test = test_df[feature_cols], test_df["log_price"]
+    # 타겟 변수 라벨 인코딩
+    le = LabelEncoder()
+    y_encoded = le.fit_transform(y)
 
-    model = LinearRegression()
+    # 파생 변수(BMI) 생성
+    X = X.copy()
+    X['BMI'] = X['Weight'] / (X['Height'] ** 2)
+
+    # 순서형 변수 매핑
+    freq_map = {'no': 0, 'Sometimes': 1, 'Frequently': 2, 'Always': 3}
+    X['CAEC'] = X['CAEC'].map(freq_map)
+    X['CALC'] = X['CALC'].map(freq_map)
+
+    # 명목형/이진 변수 원-핫 인코딩
+    nominal_cols = ['Gender', 'family_history_with_overweight', 'FAVC', 'SMOKE', 'SCC', 'MTRANS']
+    X_encoded = pd.get_dummies(X, columns=nominal_cols, drop_first=True)
+    feature_columns = X_encoded.columns.tolist()
+
+    # 학습/검증 데이터 분리
+    X_train, X_val, y_train, y_val = train_test_split(
+        X_encoded, y_encoded, test_size=0.2, random_state=42, stratify=y_encoded
+    )
+
+    # XGBoost 모델 학습
+    model = XGBClassifier(
+        n_estimators=150,
+        max_depth=5,
+        learning_rate=0.1,
+        random_state=42,
+        eval_metric='mlogloss'
+    )
     model.fit(X_train, y_train)
 
-    # Predictions on Test Set
-    y_pred_log = model.predict(X_test)
-    y_actual_usd = np.exp(y_test)
-    y_pred_usd = np.exp(y_pred_log)
+    # 검증 정확도 계산
+    y_pred = model.predict(X_val)
+    acc = accuracy_score(y_val, y_pred)
 
-    metrics = {
-        "r2_log": r2_score(y_test, y_pred_log),
-        "rmse_log": np.sqrt(mean_squared_error(y_test, y_pred_log)),
-        "r2_usd": r2_score(y_actual_usd, y_pred_usd),
-        "rmse_usd": np.sqrt(mean_squared_error(y_actual_usd, y_pred_usd)),
-        "mae_usd": mean_absolute_error(y_actual_usd, y_pred_usd),
-        "mape_pct": np.mean(np.abs((y_actual_usd - y_pred_usd) / y_actual_usd)) * 100,
-        "train_rows": len(X_train),
-        "test_rows": len(X_test),
-    }
+    return model, le, feature_columns, acc
 
-    coef_df = pd.DataFrame({
-        "Feature": feature_cols,
-        "Coefficient": model.coef_,
-        "Price_Effect_Pct": (np.exp(model.coef_) - 1) * 100
-    })
-
-    eval_df = pd.DataFrame({
-        "carat": np.exp(X_test["log_carat"]),
-        "actual_usd": y_actual_usd,
-        "pred_usd": y_pred_usd,
-        "pred_log": y_pred_log,
-        "resid_log": y_test - y_pred_log,
-        "resid_usd": y_actual_usd - y_pred_usd
-    })
-
-    return model, feature_cols, metrics, coef_df, eval_df
-
-
+# 데이터 불러오기 및 에러 처리
 try:
-    model, feature_cols, metrics, coef_df, eval_df = load_and_train()
+    df = load_data()
 except FileNotFoundError:
-    st.error("`train.csv` 또는 `test.csv` 파일을 찾을 수 없습니다. `main.py`와 동일한 폴더에 두 파일을 배치해 주세요.")
+    st.error("⚠️ `train.csv` 파일을 찾을 수 없습니다. `main.py`와 같은 폴더에 `train.csv`를 넣어주세요.")
     st.stop()
 
+# 모델 학습 실행
+with st.spinner("AI 모델(XGBoost)을 학습하는 중입니다..."):
+    model, le, feature_columns, val_acc = train_model(df)
 
-# -----------------------------------------------------------------------------
-# 3. Helper Function for Single Diamond Prediction
-# -----------------------------------------------------------------------------
-CUT_LEVELS = ["Fair", "Good", "Very Good", "Premium", "Ideal"]
-COLOR_LEVELS = ["D", "E", "F", "G", "H", "I", "J"]
-CLARITY_LEVELS = ["I1", "SI2", "SI1", "VS2", "VS1", "VVS2", "VVS1", "IF"]
+# 비만 등급 한글 변환 딕셔너리
+label_kor = {
+    'Insufficient_Weight': '저체중 (Insufficient Weight)',
+    'Normal_Weight': '정상 체중 (Normal Weight)',
+    'Overweight_Level_I': '과체중 1단계 (Overweight Level I)',
+    'Overweight_Level_II': '과체중 2단계 (Overweight Level II)',
+    'Obesity_Type_I': '비만 1단계 (Obesity Type I)',
+    'Obesity_Type_II': '비만 2단계 (Obesity Type II)',
+    'Obesity_Type_III': '비만 3단계 (Obesity Type III)'
+}
 
+# 탭 구성
+tab1, tab2 = st.tabs(["🤖 비만 위험도 예측하기", "📈 데이터 탐색 (EDA)"])
 
-def predict_diamond_price(carat: float, cut: str, color: str, clarity: str, depth: float, table: float) -> float:
-    row = pd.DataFrame(0.0, index=[0], columns=feature_cols)
-    row["log_carat"] = np.log(carat)
-    row["depth"] = depth
-    row["table"] = table
-
-    if cut != "Fair" and f"cut_{cut}" in row.columns:
-        row[f"cut_{cut}"] = 1.0
-    if color != "D" and f"color_{color}" in row.columns:
-        row[f"color_{color}"] = 1.0
-    if clarity != "I1" and f"clarity_{clarity}" in row.columns:
-        row[f"clarity_{clarity}"] = 1.0
-
-    log_pred = model.predict(row)[0]
-    return float(np.exp(log_pred))
-
-
-# -----------------------------------------------------------------------------
-# 4. Sidebar: Interactive Diamond Specification Inputs
-# -----------------------------------------------------------------------------
-st.sidebar.header("💎 다이아몬드 스펙 입력")
-st.sidebar.caption("4C 등급 및 비율 수치를 조절하면 실시간으로 예측 가격이 계산됩니다.")
-
-carat = st.sidebar.slider("중량 (Carat)", min_value=0.20, max_value=5.00, value=1.00, step=0.01)
-cut = st.sidebar.select_slider("세공 등급 (Cut)", options=CUT_LEVELS, value="Ideal")
-color = st.sidebar.select_slider("색상 등급 (Color, D=최상)", options=COLOR_LEVELS, value="G")
-clarity = st.sidebar.select_slider("투명도 등급 (Clarity, IF=최상)", options=CLARITY_LEVELS, value="VS1")
-
-with st.sidebar.expander("세부 비율 설정 (Depth / Table)", expanded=False):
-    depth = st.slider("깊이 비율 (Depth %)", min_value=43.0, max_value=79.0, value=61.5, step=0.1)
-    table = st.slider("테이블 비율 (Table %)", min_value=43.0, max_value=95.0, value=57.0, step=0.1)
-
-
-# -----------------------------------------------------------------------------
-# 5. Main Header & Tabs
-# -----------------------------------------------------------------------------
-st.title("💎 다이아몬드 가격 예측 및 선형 회귀 분석 대시보드")
-st.markdown(
-    f"정제된 데이터 **53,772건**(`train.csv`: {metrics['train_rows']:,}건 / `test.csv`: {metrics['test_rows']:,}건)을 "
-    "기반으로 학습된 **로그-선형 회귀(Log-Linear Regression)** 모델입니다."
-)
-
-tab1, tab2 = st.tabs(["🔮 실시간 가격 예측기", "📊 모델 성능 및 잔차 분석 리포트"])
-
-# =============================================================================
-# TAB 1: Interactive Price Predictor
-# =============================================================================
+# ==========================================
+# 탭 1: 사용자 입력 및 실시간 예측
+# ==========================================
 with tab1:
-    pred_usd = predict_diamond_price(carat, cut, color, clarity, depth, table)
-    # 68% prediction interval using residual std (~0.1353 in log space)
-    resid_std = eval_df["resid_log"].std()
-    low_usd = pred_usd * np.exp(-resid_std)
-    high_usd = pred_usd * np.exp(resid_std)
-    price_per_carat = pred_usd / carat
+    st.subheader("나의 신체 정보 및 생활 습관 입력")
+    st.info(f"현재 학습된 XGBoost 모델의 검증 정확도: **{val_acc * 100:.2f}%**")
 
     col1, col2, col3 = st.columns(3)
-    col1.metric("예상 적정 가격 (USD)", f"${pred_usd:,.2f}")
-    col2.metric("캐럿당 단가 ($ / ct)", f"${price_per_carat:,.2f}")
-    col3.metric("예상 가격 범위 (±1σ, 68%)", f"${low_usd:,.0f} ~ ${high_usd:,.0f}")
 
-    st.divider()
+    with col1:
+        gender = st.selectbox("성별 (Gender)", ["Male", "Female"], format_func=lambda x: "남성" if x == "Male" else "여성")
+        age = st.slider("나이 (Age)", 14, 65, 25)
+        height = st.number_input("키 (m)", min_value=1.40, max_value=2.10, value=1.70, step=0.01)
+        weight = st.number_input("몸무게 (kg)", min_value=35.0, max_value=180.0, value=68.0, step=0.5)
+        family_history = st.radio("비만 가족력 여부", ["yes", "no"], format_func=lambda x: "있음" if x == "yes" else "없음", horizontal=True)
 
-    st.subheader("📈 선택한 스펙 기준 등급별 가격 변화 시뮬레이션")
-    sim_col1, sim_col2 = st.columns(2)
+    with col2:
+        favc = st.radio("고칼로리 음식 자주 섭취 여부 (FAVC)", ["yes", "no"], format_func=lambda x: "예" if x == "yes" else "아니오", horizontal=True)
+        fcvc = st.slider("채소 섭취 빈도 (1: 적음 ~ 3: 많음)", 1.0, 3.0, 2.0, 0.5)
+        ncp = st.slider("하루 주 식사 횟수 (NCP)", 1.0, 4.0, 3.0, 0.5)
+        caec = st.selectbox("식간 간식 섭취 (CAEC)", ["no", "Sometimes", "Frequently", "Always"])
+        ch2o = st.slider("일일 수분 섭취량 (1: 1L 미만 ~ 3: 2L 이상)", 1.0, 3.0, 2.0, 0.5)
 
-    with sim_col1:
-        st.markdown("**투명도(Clarity) 등급 변경 시 예상 가격**")
-        clarity_prices = [
-            {"Clarity": c, "Predicted_USD": predict_diamond_price(carat, cut, color, c, depth, table)}
-            for c in CLARITY_LEVELS
-        ]
-        clarity_sim_df = pd.DataFrame(clarity_prices)
-        fig_c, ax_c = plt.subplots(figsize=(6, 3.8))
-        colors_bar = ["#ff6b6b" if c == clarity else "#4c72b0" for c in clarity_sim_df["Clarity"]]
-        ax_c.bar(clarity_sim_df["Clarity"], clarity_sim_df["Predicted_USD"], color=colors_bar)
-        ax_c.set_ylabel("Predicted Price ($)")
-        ax_c.set_title(f"Price by Clarity ({carat:.2f}ct, {cut}, Color {color})")
-        ax_c.grid(axis="y", linestyle="--", alpha=0.5)
-        st.pyplot(fig_c)
-        plt.close(fig_c)
+    with col3:
+        smoke = st.radio("흡연 여부 (SMOKE)", ["yes", "no"], format_func=lambda x: "예" if x == "yes" else "아니오", horizontal=True)
+        scc = st.radio("칼로리 섭취 모니터링 여부 (SCC)", ["yes", "no"], format_func=lambda x: "예" if x == "yes" else "아니오", horizontal=True)
+        faf = st.slider("주간 신체 활동 빈도 (0: 안 함 ~ 3: 매우 자주)", 0.0, 3.0, 1.0, 0.5)
+        tue = st.slider("일일 전자기기 사용 시간 (0: 0~2h, 1: 3~5h, 2: 5h+)", 0.0, 2.0, 1.0, 0.5)
+        calc = st.selectbox("음주 빈도 (CALC)", ["no", "Sometimes", "Frequently", "Always"])
+        mtrans = st.selectbox("주 이동 수단 (MTRANS)", ["Public_Transportation", "Automobile", "Walking", "Bike", "Motorbike"])
 
-    with sim_col2:
-        st.markdown("**색상(Color) 등급 변경 시 예상 가격**")
-        color_prices = [
-            {"Color": col_grade, "Predicted_USD": predict_diamond_price(carat, cut, col_grade, clarity, depth, table)}
-            for col_grade in COLOR_LEVELS
-        ]
-        color_sim_df = pd.DataFrame(color_prices)
-        fig_col, ax_col = plt.subplots(figsize=(6, 3.8))
-        colors_bar2 = ["#ff6b6b" if c == color else "#2ca02c" for c in color_sim_df["Color"]]
-        ax_col.bar(color_sim_df["Color"], color_sim_df["Predicted_USD"], color=colors_bar2)
-        ax_col.set_ylabel("Predicted Price ($)")
-        ax_col.set_title(f"Price by Color ({carat:.2f}ct, {cut}, {clarity})")
-        ax_col.grid(axis="y", linestyle="--", alpha=0.5)
-        st.pyplot(fig_col)
-        plt.close(fig_col)
+    if st.button("예측 결과 확인하기", type="primary", use_container_width=True):
+        # 입력 데이터를 DataFrame으로 변환
+        input_dict = {
+            'Gender': [gender], 'Age': [age], 'Height': [height], 'Weight': [weight],
+            'family_history_with_overweight': [family_history], 'FAVC': [favc],
+            'FCVC': [fcvc], 'NCP': [ncp], 'CAEC': [caec], 'SMOKE': [smoke],
+            'CH2O': [ch2o], 'SCC': [scc], 'FAF': [faf], 'TUE': [tue],
+            'CALC': [calc], 'MTRANS': [mtrans]
+        }
+        input_df = pd.DataFrame(input_dict)
 
+        # 학습 때와 동일한 전처리 적용
+        input_df['BMI'] = input_df['Weight'] / (input_df['Height'] ** 2)
+        freq_map = {'no': 0, 'Sometimes': 1, 'Frequently': 2, 'Always': 3}
+        input_df['CAEC'] = input_df['CAEC'].map(freq_map)
+        input_df['CALC'] = input_df['CALC'].map(freq_map)
 
-# =============================================================================
-# TAB 2: Model Performance & Residual Analysis Dashboard
-# =============================================================================
+        nominal_cols = ['Gender', 'family_history_with_overweight', 'FAVC', 'SMOKE', 'SCC', 'MTRANS']
+        input_encoded = pd.get_dummies(input_df, columns=nominal_cols, drop_first=True)
+
+        # 학습 컬럼 순서에 맞추고 누락된 원-핫 컬럼은 0으로 채움
+        input_final = input_encoded.reindex(columns=feature_columns, fill_value=0)
+
+        # 예측 실행
+        pred_idx = model.predict(input_final)[0]
+        pred_proba = model.predict_proba(input_final)[0]
+        pred_label = le.inverse_transform([pred_idx])[0]
+
+        st.divider()
+        res_col1, res_col2 = st.columns([1, 2])
+        with res_col1:
+            bmi_val = weight / (height ** 2)
+            st.metric(label="계산된 BMI 지수", value=f"{bmi_val:.2f}")
+            st.success(f"### 예측 결과:\n**{label_kor.get(pred_label, pred_label)}**")
+        with res_col2:
+            st.write("**등급별 예측 확률**")
+            prob_df = pd.DataFrame({
+                '비만 등급': [label_kor.get(c, c) for c in le.classes_],
+                '확률 (%)': (pred_proba * 100).round(2)
+            }).set_index('비만 등급')
+            st.bar_chart(prob_df)
+
+# ==========================================
+# 탭 2: 데이터 탐색 (EDA)
+# ==========================================
 with tab2:
-    st.subheader("1. 테스트 세트 검증 성능 지표 (n = 10,755)")
-    m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("달러 기준 R²", f"{metrics['r2_usd']:.4f}")
-    m2.metric("로그 기준 R²", f"{metrics['r2_log']:.4f}")
-    m3.metric("RMSE (USD)", f"${metrics['rmse_usd']:,.2f}")
-    m4.metric("MAE (USD)", f"${metrics['mae_usd']:,.2f}")
-    m5.metric("MAPE (오차율)", f"{metrics['mape_pct']:.2f}%")
+    st.subheader("데이터셋 미리보기")
+    st.write(f"전체 데이터 크기: **{df.shape[0]}행 × {df.shape[1]}열** (결측치: {df.isnull().sum().sum()}개)")
+    st.dataframe(df.head(10), use_container_width=True)
 
     st.divider()
+    st.subheader("범주형 변수 분포 시각화")
 
-    st.subheader("2. 회귀 계수(가중치) 및 가격 영향력 분석")
-    c_left, c_right = st.columns([1.3, 1])
+    cat_cols = ['Gender', 'family_history_with_overweight', 'FAVC', 'CAEC',
+                'SMOKE', 'SCC', 'CALC', 'MTRANS', 'NObeyesdad']
+    selected_col = st.selectbox("분포를 확인할 변수를 선택하세요:", cat_cols)
 
-    with c_left:
-        plot_coef = coef_df[coef_df["Feature"] != "log_carat"].sort_values("Coefficient", ascending=True)
-        fig_coef, ax_coef = plt.subplots(figsize=(7, 5.5))
-        bar_colors = ["#d9534f" if v < 0 else "#337ab7" for v in plot_coef["Coefficient"]]
-        ax_coef.barh(plot_coef["Feature"], plot_coef["Price_Effect_Pct"], color=bar_colors)
-        ax_coef.axvline(0, color="black", linewidth=1)
-        ax_coef.set_xlabel("Price Change vs. Baseline (%)")
-        ax_coef.set_title("Categorical & Ratio Feature Impact (% Effect)")
-        ax_coef.grid(axis="x", linestyle="--", alpha=0.5)
-        st.pyplot(fig_coef)
-        plt.close(fig_coef)
-
-    with c_right:
-        st.markdown(
-            """
-            **핵심 해석 요약**
-            * **중량 탄력성 (`log_carat = 1.8848`)**: 중량이 **1% 증가**할 때 가격은 평균 **약 1.88% 상승**합니다.
-            * **투명도 (`clarity`, 기준 `I1`)**: `SI2`(+53%)부터 최상급 `IF`(**+204%**)까지 등급 서열대로 가격이 급등합니다.
-            * **색상 (`color`, 기준 `D`)**: 무색(`D`)에서 황색기가 짙어질수록 하락해 `J` 등급은 **-39.9%** 낮게 형성됩니다.
-            * **세공 (`cut`, 기준 `Fair`)**: `Ideal` 등급은 `Fair` 대비 **+16.9%**의 프리미엄을 가집니다.
-            """
-        )
-        display_coef = coef_df.copy()
-        display_coef["Coefficient"] = display_coef["Coefficient"].round(4)
-        display_coef["Price_Effect_Pct"] = display_coef["Price_Effect_Pct"].round(2)
-        st.dataframe(display_coef, height=270, use_container_width=True)
-
-    st.divider()
-
-    st.subheader("3. 잔차 분석 시각화 (Residual Analysis)")
-    fig_res, axes = plt.subplots(2, 2, figsize=(13, 9.5))
-    plt.style.use("seaborn-v0_8-whitegrid")
-
-    # (1) Actual vs Predicted USD
-    ax = axes[0, 0]
-    ax.scatter(eval_df["actual_usd"], eval_df["pred_usd"], alpha=0.18, s=8, color="#1f77b4")
-    ax.plot([0, 20000], [0, 20000], "r--", linewidth=1.6, label="Ideal Fit (y = x)")
-    ax.set_xlim(0, 20000)
-    ax.set_ylim(0, 22000)
-    ax.set_title("1. Actual vs. Predicted Price (USD)", fontweight="bold")
-    ax.set_xlabel("Actual Price ($)")
-    ax.set_ylabel("Predicted Price ($)")
-    ax.legend()
-
-    # (2) Residuals vs Fitted (Log Scale)
-    ax = axes[0, 1]
-    ax.scatter(eval_df["pred_log"], eval_df["resid_log"], alpha=0.18, s=8, color="#2ca02c")
-    ax.axhline(0, color="red", linestyle="--", linewidth=1.6, label="Zero Residual")
-    ax.set_title("2. Residuals vs. Fitted Values (Log Scale)", fontweight="bold")
-    ax.set_xlabel("Fitted log(Price)")
-    ax.set_ylabel("Residual (Log)")
-    ax.legend()
-
-    # (3) Residual Histogram
-    ax = axes[1, 0]
-    sns.histplot(eval_df["resid_log"], bins=50, stat="density", kde=True, color="#4c72b0", alpha=0.5, ax=ax)
-    x_norm = np.linspace(eval_df["resid_log"].min(), eval_df["resid_log"].max(), 200)
-    ax.plot(x_norm, stats.norm.pdf(x_norm, eval_df["resid_log"].mean(), eval_df["resid_log"].std()), "r--", linewidth=1.6, label="Normal Curve")
-    ax.set_title("3. Residual Distribution (Log Scale)", fontweight="bold")
-    ax.set_xlabel("Residual (Log)")
-    ax.legend()
-
-    # (4) Q-Q Plot
-    ax = axes[1, 1]
-    (osm, osr), (slope, intercept, r_qq) = stats.probplot(eval_df["resid_log"], dist="norm", plot=None)
-    ax.scatter(osm, osr, alpha=0.22, s=8, color="#9467bd")
-    ax.plot(osm, slope * osm + intercept, "r--", linewidth=1.6, label=f"Theoretical Line (R={r_qq:.4f})")
-    ax.set_title("4. Normal Q-Q Plot (Log Residuals)", fontweight="bold")
-    ax.set_xlabel("Theoretical Quantiles")
-    ax.set_ylabel("Sample Quantiles")
-    ax.legend()
-
-    plt.tight_layout()
-    st.pyplot(fig_res)
-    plt.close(fig_res)
+    fig, ax = plt.subplots(figsize=(10, 4))
+    sns.countplot(data=df, x=selected_col, order=df[selected_col].value_counts().index, palette="viridis", ax=ax)
+    ax.set_title(f"{selected_col} Distribution", fontsize=14)
+    ax.set_xlabel(selected_col)
+    ax.set_ylabel("Count")
+    plt.xticks(rotation=30 if selected_col in ['NObeyesdad', 'MTRANS'] else 0)
+    st.pyplot(fig)
