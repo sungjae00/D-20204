@@ -27,7 +27,8 @@ def load_data():
 # 3. 모델 학습 (캐싱으로 매번 재학습 방지)
 @st.cache_resource
 def train_model(df):
-    X = df.drop(['id', 'NObeyesdad'], axis=1)
+    # id 컬럼이 없는 경우에도 에러가 나지 않도록 errors='ignore' 추가
+    X = df.drop(['id', 'NObeyesdad'], axis=1, errors='ignore')
     y = df['NObeyesdad']
 
     # 타겟 변수 라벨 인코딩
@@ -183,9 +184,3 @@ with tab2:
     selected_col = st.selectbox("분포를 확인할 변수를 선택하세요:", cat_cols)
 
     fig, ax = plt.subplots(figsize=(10, 4))
-    sns.countplot(data=df, x=selected_col, order=df[selected_col].value_counts().index, palette="viridis", ax=ax)
-    ax.set_title(f"{selected_col} Distribution", fontsize=14)
-    ax.set_xlabel(selected_col)
-    ax.set_ylabel("Count")
-    plt.xticks(rotation=30 if selected_col in ['NObeyesdad', 'MTRANS'] else 0)
-    st.pyplot(fig)
