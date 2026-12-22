@@ -76,7 +76,9 @@ try:
 except FileNotFoundError:
     st.error("⚠️ `train.csv` 파일을 찾을 수 없습니다. `main.py`와 같은 폴더에 `train.csv`를 넣어주세요.")
     st.stop()
-
+if 'NObeyesdad' not in df.columns:
+    st.error(f"현재 파일에 'NObeyesdad' 컬럼이 없습니다. 실제 컬럼 목록: {df.columns.tolist()}")
+    st.stop()
 # 모델 학습 실행
 with st.spinner("AI 모델(XGBoost)을 학습하는 중입니다..."):
     model, le, feature_columns, val_acc = train_model(df)
