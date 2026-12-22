@@ -15,8 +15,8 @@ DATA_PATH = "train.csv"
 
 
 @st.cache_data
-def load_data(file_or_path):
-    df = pd.read_csv(file_or_path)
+def load_data(path: str):
+    df = pd.read_csv(path)
     df.columns = df.columns.str.strip()
     return df
 
@@ -60,23 +60,22 @@ def train_model(df: pd.DataFrame):
     return model, encoders, target_encoder, X.columns.tolist(), cat_cols, acc
 
 
-# 1. 데이터 불러오기 (로컬 train.csv 우선, 없으면 직접 업로드)
-uploaded_file = st.sidebar.file_uploader("train.csv 파일 업로드 (선택)", type=["csv"])
-
-if uploaded_file is not None:
-    df = load_data(uploaded_file)
-elif os.path.exists(DATA_PATH):
-    df = load_data(DATA_PATH)
-else:
-    st.warning(f"'{DATA_PATH}' 파일을 찾을 수 없습니다. 왼쪽 사이드바에서 Kaggle 원본 train.csv 파일을 업로드해 주세요.")
+# 1. GitHub에 올라간 train.csv 자동 불러오기
+if not os.path.exists(DATA_PATH):
+    st.error(f"'{DATA_PATH}' 파일을 찾을 수 없습니다. GitHub 저장소에 main.py와 같은 위치에 train.csv가 있는지 확인해 주세요.")
     st.stop()
 
-# 2. 'NObeyesdad' 컬럼 및 데이터 유효성 검사
+try:
+    df = load_data(DATA_PATH)
+except pd.errors.EmptyDataError:
+    st.error(f"'{DATA_PATH}' 파일이 비어 있습니다. GitHub에 정상적인 데이터가 담긴 train.csv 파일을 올려 주세요.")
+    st.stop()
+
+# 2. 'NObeyesdad' 컬럼 확인
 if "NObeyesdad" not in df.columns:
     st.error(
         f"현재 파일에 'NObeyesdad' 컬럼이 없습니다.\n\n"
-        f"- **실제 컬럼 목록:** {list(df.columns)}\n"
-        f"- CSV 파일 대신 파이썬 코드나 잘못된 파일이 저장되어 있지 않은지 확인해 주세요."
+        f"- **실제 컬럼 목록:** {list(df.columns)}"
     )
     st.stop()
 
@@ -107,10 +106,4 @@ for i, col in enumerate(feature_cols):
             input_data[col] = st.number_input(col, min_value=min_val, max_value=max_val, value=mean_val)
 
 if st.button("비만 위험도 예측하기"):
-    input_df = pd.DataFrame([input_data])
-    for col in cat_cols:
-        input_df[col] = encoders[col].transform(input_df[col].astype(str))
-
-    pred_idx = model.predict(input_df)[0]
-    pred_label = target_encoder.inverse_transform([pred_idx])[0]
-    st.info(f"예측 결과: **{pred_label}**")
+    input_df = pd.DataFrame
